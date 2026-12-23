@@ -39,6 +39,10 @@ No inventário, o apelido manual tem prioridade. O NetPulse tenta identificar o 
 
 Para preparar ou atualizar a base local de organizações, execute `python -m device_identity --update-vendors` no diretório `netpulse` com o `curl` disponível e reinicie o servidor. O download é do registro público completo. A consulta por MAC é feita no próprio computador.
 
+### Reconhecimento de aparelhos
+
+- Use a coluna **Reconhecimento** para marcar um MAC como conhecido ou desconhecido. A classificação continua salva quando o IP muda e o filtro permite localizar apenas os aparelhos desconhecidos.
+
 ## Integração opcional com OpenWrt
 
 Configure um alias do seu roteador no cliente OpenSSH, com autenticação por chave, chave do host já verificada e acesso à leitura de `/tmp/dhcp.leases` e aos objetos `hostapd.*` do ubus. Defina o alias no PowerShell antes de iniciar o servidor:

@@ -64,6 +64,10 @@ class DeviceAlias(BaseModel):
     alias: str = Field(max_length=64)
 
 
+class DeviceRecognition(BaseModel):
+    recognized: bool
+
+
 class Monitor:
     def __init__(self):
         self.semaphore = asyncio.Semaphore(8)
@@ -256,6 +260,12 @@ async def local_inventory_snapshot(request: Request, key: str = Query(max_length
 @app.patch("/api/discovery/local/devices/{device_id}", status_code=204)
 async def rename_device(device_id: int, payload: DeviceAlias):
     if not inventory.set_alias(device_id, payload.alias.strip() or None):
+        raise HTTPException(404, "Dispositivo não encontrado.")
+
+
+@app.patch("/api/discovery/local/devices/{device_id}/recognition", status_code=204)
+async def recognize_device(device_id: int, payload: DeviceRecognition):
+    if not inventory.set_recognized(device_id, payload.recognized):
         raise HTTPException(404, "Dispositivo não encontrado.")
 
 

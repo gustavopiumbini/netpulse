@@ -73,7 +73,9 @@ function useApi(path, interval = 0) {
   return {
     ...current,
     reload: () => setRevision((value) => value + 1),
-    replace: (data) => setState({ path, data, error: '' }),
+    replace: (data) => setState((previous) => ({
+      path, data: typeof data === 'function' ? data(previous.data) : data, error: '',
+    })),
   };
 }
 
@@ -277,28 +279,36 @@ const eventLabels = {
   returned: 'Voltou a aparecer',
 };
 
-function InventoryReport({ data, onMonitor, onRename, scanning }) {
+function InventoryReport({ data, onMonitor, onRename, onRecognize, recognizing, scanning }) {
   const [view, setView] = useState('inventory');
   const [query, setQuery] = useState('');
+  const [classification, setClassification] = useState('all');
   const term = searchKey(query.trim());
   const devices = data.devices.filter((device) =>
+    (classification === 'all' || device.recognized === (classification === 'recognized')) &&
     [device.alias, device.hostname, device.vendor, device.mac, ...device.addresses].some((value) => searchKey(value).includes(term))
   );
   const present = data.devices.filter((device) => device.present).length;
+  const unknown = data.devices.filter((device) => !device.recognized).length;
   return <>
     <div className="table-tools">
       <div className="segmented" role="group" aria-label="Visualização da descoberta">
         <button aria-pressed={view === 'inventory'} onClick={() => setView('inventory')}>Inventário</button>
         <button aria-pressed={view === 'events'} onClick={() => setView('events')}>Linha do tempo</button>
       </div>
-      <span className="result-count">{present} visto(s) na última busca · {data.devices.length} no inventário</span>
+      <span className="result-count">{present} visto(s) · {unknown} desconhecido(s) no inventário</span>
     </div>
     {view === 'inventory' ? <>
       {data.devices.length > 0 && <div className="table-tools">
         <SearchField label="Buscar por nome, organização, IP ou MAC" value={query} onChange={setQuery} />
+        <select aria-label="Filtrar reconhecimento" value={classification} onChange={(event) => setClassification(event.target.value)}>
+          <option value="all">Todos os aparelhos</option>
+          <option value="recognized">Conhecidos</option>
+          <option value="unknown">Desconhecidos</option>
+        </select>
       </div>}
       {!devices.length ? <Empty Icon={WifiHighIcon} title={data.devices.length ? 'Nenhum resultado' : 'Nenhum aparelho descoberto'} /> :
-        <div className="table-scroll"><table><thead><tr><th>Aparelho</th><th>IPv4</th><th>Última busca</th><th>Primeiro registro</th><th>Último registro</th><th>Ações</th></tr></thead>
+        <div className="table-scroll"><table><thead><tr><th>Aparelho</th><th>IPv4</th><th>Reconhecimento</th><th>Última busca</th><th>Primeiro registro</th><th>Último registro</th><th>Ações</th></tr></thead>
           <tbody>{devices.map((device) => <tr key={device.id}>
             <td className="device-identity">
               <strong>{device.alias || device.hostname || 'Sem apelido'}</strong>
@@ -309,6 +319,12 @@ function InventoryReport({ data, onMonitor, onRename, scanning }) {
               {device.vendor && <small className="device-interface">Organização MAC · {device.vendor}</small>}
             </td>
             <td className="port">{device.addresses.map((address) => <span className="inventory-address" key={address}>{address}</span>)}</td>
+            <td><button className={'badge recognition-button ' + (device.recognized ? 'good' : 'muted')}
+              aria-pressed={device.recognized} aria-label={'Marcar como ' + (device.recognized ? 'desconhecido: ' : 'conhecido: ') + (device.alias || device.hostname || device.mac)}
+              disabled={recognizing !== null} onClick={() => onRecognize(device)}>
+              {device.recognized ? <CheckCircleIcon size={15} /> : <ShieldCheckIcon size={15} />}
+              {device.recognized ? 'Conhecido' : 'Desconhecido'}
+            </button></td>
             <td>{device.present ? <Badge state="resolved" /> : <span className="badge muted"><ClockIcon size={15} /> Não visto</span>}</td>
             <td>{dateTimeFormat.format(new Date(device.first_seen))}</td>
             <td>{dateTimeFormat.format(new Date(device.last_seen))}</td>
@@ -339,6 +355,7 @@ function Devices({ onMonitor, onRename }) {
   const [networkId, setNetworkId] = useState('');
   const [scanError, setScanError] = useState('');
   const [scanning, setScanning] = useState(false);
+  const [recognizing, setRecognizing] = useState(null);
   const selected = source || sources.data?.[0]?.id;
   const local = selected === 'local';
   const networks = useApi(local ? '/discovery/local/networks' : null);
@@ -356,7 +373,7 @@ function Devices({ onMonitor, onRename }) {
   );
 
   useEffect(() => {
-    if (!local || !link?.inventory_key || !inventory.data?.identity_pending) return;
+    if (!local || !link?.inventory_key || !inventory.data?.identity_pending || scanning || recognizing !== null) return;
     let active = true;
     let timer;
     const refresh = async () => {
@@ -369,7 +386,24 @@ function Devices({ onMonitor, onRename }) {
     };
     timer = setTimeout(refresh, 1600);
     return () => { active = false; clearTimeout(timer); };
-  }, [local, link?.inventory_key, inventory.data]);
+  }, [local, link?.inventory_key, inventory.data, scanning, recognizing]);
+
+  async function recognize(device) {
+    setRecognizing(device.id);
+    setScanError('');
+    try {
+      await api('/discovery/local/devices/' + device.id + '/recognition', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recognized: !device.recognized }),
+      });
+      inventory.replace((previous) => ({ ...previous,
+        devices: previous.devices.map((item) => item.id === device.id ? { ...item, recognized: !device.recognized } : item),
+      }));
+    } catch (error) {
+      setScanError(error.message);
+    } finally {
+      setRecognizing(null);
+    }
+  }
 
   async function discoverLocal() {
     const id = link.id;
@@ -425,10 +459,10 @@ function Devices({ onMonitor, onRename }) {
     {!sources.data && !sources.error ? <Empty Icon={CircleDashedIcon} title="Carregando fontes" /> :
       !selected ? <Empty Icon={WifiHighIcon} title="Nenhuma fonte disponível" detail="Configure a integração OpenWrt ou execute o NetPulse no Windows." /> :
       local ? result.data?.last_scan ?
-        <InventoryReport key={link.id} data={result.data} onMonitor={onMonitor} scanning={scanning} onRename={(device) => onRename(device, (alias) => {
-          const updated = { ...inventory.data, devices: inventory.data.devices.map((item) => item.id === device.id ? { ...item, alias } : item),
-            events: inventory.data.events.map((event) => event.mac === device.mac ? { ...event, alias } : event) };
-          inventory.replace(updated);
+        <InventoryReport key={link.id} data={result.data} onMonitor={onMonitor} scanning={scanning} onRecognize={recognize}
+          recognizing={recognizing} onRename={(device) => onRename(device, (alias) => {
+          inventory.replace((previous) => ({ ...previous, devices: previous.devices.map((item) => item.id === device.id ? { ...item, alias } : item),
+            events: previous.events.map((event) => event.mac === device.mac ? { ...event, alias } : event) }));
         })} /> :
         <Empty Icon={scanning ? CircleDashedIcon : WifiHighIcon}
           title={scanning ? 'Descobrindo dispositivos' : link ? 'Pronto para descobrir' : 'Nenhuma interface selecionável'}

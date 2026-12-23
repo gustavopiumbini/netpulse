@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS network_identities (
     source TEXT,
     checked_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS network_known_devices (
+    device_id INTEGER PRIMARY KEY REFERENCES network_inventory(id) ON DELETE CASCADE
+);
 """
 
 
@@ -102,9 +105,10 @@ def snapshot(key):
         ).fetchone()
         devices = [dict(row) for row in db.execute("""
             SELECT d.id, d.mac, d.addresses, d.alias, d.first_seen, d.last_seen, d.present,
-                   i.hostname, i.source AS hostname_source
+                   i.hostname, i.source AS hostname_source, k.device_id IS NOT NULL AS recognized
             FROM network_inventory d LEFT JOIN network_identities i
               ON i.device_id = d.id AND i.addresses = d.addresses
+            LEFT JOIN network_known_devices k ON k.device_id = d.id
             WHERE d.network = ?
             ORDER BY d.present DESC, d.last_seen DESC, d.id
         """, (key,))]
@@ -117,6 +121,7 @@ def snapshot(key):
     for device in devices:
         device["addresses"] = json.loads(device["addresses"])
         device["present"] = bool(device["present"])
+        device["recognized"] = bool(device["recognized"])
     for event in events:
         for field in ("before_addresses", "after_addresses"):
             event[field] = json.loads(event[field]) if event[field] else []
@@ -126,6 +131,18 @@ def snapshot(key):
 def set_alias(device_id, alias):
     with connect() as db:
         return db.execute("UPDATE network_inventory SET alias = ? WHERE id = ?", (alias, device_id)).rowcount == 1
+
+
+def set_recognized(device_id, recognized):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM network_inventory WHERE id = ?", (device_id,)).fetchone():
+            return False
+        if recognized:
+            db.execute("INSERT OR IGNORE INTO network_known_devices(device_id) VALUES (?)", (device_id,))
+        else:
+            db.execute("DELETE FROM network_known_devices WHERE device_id = ?", (device_id,))
+        return True
 
 
 def identity_targets(key, cutoff):
