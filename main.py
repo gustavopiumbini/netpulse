@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import discovery
+import automation
 from device_identity import IdentityLookup
 import inventory
 import local_discovery
@@ -68,6 +69,11 @@ class DeviceRecognition(BaseModel):
     recognized: bool
 
 
+class ScanPreferences(BaseModel):
+    enabled: bool
+    minutes: int = Field(ge=1, le=60)
+
+
 class Monitor:
     def __init__(self):
         self.semaphore = asyncio.Semaphore(8)
@@ -102,13 +108,17 @@ class Monitor:
 async def lifespan(app):
     storage.initialize()
     inventory.initialize()
+    automation.initialize()
     app.state.monitor = Monitor()
-    app.state.discovery_lock = asyncio.Lock()
     app.state.device_identity = IdentityLookup()
+    app.state.scans = automation.ScanCoordinator(app.state.device_identity)
     scheduler = asyncio.create_task(app.state.monitor.periodic())
+    discovery_scheduler = asyncio.create_task(app.state.scans.periodic())
     try:
         yield
     finally:
+        discovery_scheduler.cancel()
+        await asyncio.gather(discovery_scheduler, return_exceptions=True)
         await app.state.device_identity.close()
         scheduler.cancel()
         with suppress(asyncio.CancelledError):
@@ -249,12 +259,15 @@ async def local_inventory(network_id: str, request: Request):
     key = network["inventory_key"]
     identity = request.app.state.device_identity
     identity.queue(key, network["address"])
-    return identity.snapshot(key)
+    return await local_inventory_snapshot(request, key)
 
 
 @app.get("/api/discovery/local/inventory")
 async def local_inventory_snapshot(request: Request, key: str = Query(max_length=80)):
-    return request.app.state.device_identity.snapshot(key)
+    return {
+        **request.app.state.device_identity.snapshot(key),
+        "scan_schedule": request.app.state.scans.state(key),
+    }
 
 
 @app.patch("/api/discovery/local/devices/{device_id}", status_code=204)
@@ -269,22 +282,38 @@ async def recognize_device(device_id: int, payload: DeviceRecognition):
         raise HTTPException(404, "Dispositivo não encontrado.")
 
 
+@app.get("/api/discovery/local/schedules")
+async def schedules(request: Request):
+    return request.app.state.scans.schedules()
+
+
+@app.patch("/api/discovery/local/schedules/{network_id}")
+async def configure_schedule(network_id: str, payload: ScanPreferences, request: Request):
+    network, _ = await select_local_network(network_id)
+    key = network["inventory_key"]
+    automation.set_scan_preferences(key, payload.enabled, payload.minutes)
+    return request.app.state.scans.state(key)
+
+
+@app.post("/api/discovery/local/schedules/pause")
+async def pause_schedule(request: Request, key: str = Query(max_length=80)):
+    preferences = automation.scan_preferences(key)
+    if preferences["enabled"]:
+        automation.set_scan_preferences(key, False, preferences["minutes"])
+    return request.app.state.scans.state(key)
+
+
 @app.post("/api/discovery/local/networks/{network_id}/scan")
 async def scan_local_network(network_id: str, request: Request):
-    lock = request.app.state.discovery_lock
-    if lock.locked():
-        raise HTTPException(409, "Já há uma descoberta de rede em andamento.")
-    async with lock:
-        network, networks = await select_local_network(network_id)
-        try:
-            result = await local_discovery.scan(network, networks)
-        except OSError as exc:
-            raise HTTPException(503, "A resolução ARP falhou. Verifique a conexão e tente novamente.") from exc
-        key = network["inventory_key"]
-        inventory.record_scan(key, result["devices"], result["updated_at"])
-        identity = request.app.state.device_identity
-        identity.queue(key, network["address"], replace=True)
-        return {**result, "inventory": identity.snapshot(key)}
+    try:
+        result = await request.app.state.scans.scan(network_id=network_id)
+    except automation.ScanBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except automation.NetworkUnavailable as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (OSError, TimeoutError, ValueError) as exc:
+        raise HTTPException(503, "A resolução ARP falhou. Verifique a conexão e tente novamente.") from exc
+    return {**result, "inventory": await local_inventory_snapshot(request, result["network_key"])}
 
 
 @app.get("/api/discovery/{source}")

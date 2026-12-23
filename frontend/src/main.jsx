@@ -356,11 +356,16 @@ function Devices({ onMonitor, onRename }) {
   const [scanError, setScanError] = useState('');
   const [scanning, setScanning] = useState(false);
   const [recognizing, setRecognizing] = useState(null);
+  const [updatingSchedule, setUpdatingSchedule] = useState(false);
   const selected = source || sources.data?.[0]?.id;
   const local = selected === 'local';
   const networks = useApi(local ? '/discovery/local/networks' : null);
   const link = networks.data?.find((item) => item.id === networkId) || networks.data?.[0];
   const inventory = useApi(local && link ? '/discovery/local/networks/' + encodeURIComponent(link.id) + '/inventory' : null);
+  const schedules = useApi(local ? '/discovery/local/schedules' : null, 4000);
+  const schedule = inventory.data?.scan_schedule;
+  const otherSchedules = (schedules.data || []).filter((item) => item.network !== link?.inventory_key);
+  const scanRunning = scanning || schedule?.scanning;
   const remote = useApi(selected && !local ? '/discovery/' + selected : null, 60000);
   const result = local
     ? { data: inventory.data, error: networks.error || inventory.error || scanError }
@@ -373,7 +378,7 @@ function Devices({ onMonitor, onRename }) {
   );
 
   useEffect(() => {
-    if (!local || !link?.inventory_key || !inventory.data?.identity_pending || scanning || recognizing !== null) return;
+    if (!local || !link?.inventory_key || !inventory.data || scanning || updatingSchedule || recognizing !== null) return;
     let active = true;
     let timer;
     const refresh = async () => {
@@ -384,9 +389,38 @@ function Devices({ onMonitor, onRename }) {
         if (active) timer = setTimeout(refresh, 3000);
       }
     };
-    timer = setTimeout(refresh, 1600);
+    timer = setTimeout(refresh, 2000);
     return () => { active = false; clearTimeout(timer); };
-  }, [local, link?.inventory_key, inventory.data, scanning, recognizing]);
+  }, [local, link?.inventory_key, inventory.data, scanning, updatingSchedule, recognizing]);
+
+  async function configure(enabled, minutes) {
+    setUpdatingSchedule(true);
+    setScanError('');
+    try {
+      const updated = await api('/discovery/local/schedules/' + encodeURIComponent(link.id), {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled, minutes }),
+      });
+      inventory.replace((previous) => ({ ...previous, scan_schedule: updated }));
+      schedules.reload();
+    } catch (error) {
+      setScanError(error.message);
+    } finally {
+      setUpdatingSchedule(false);
+    }
+  }
+
+  async function pauseOther(key) {
+    setUpdatingSchedule(true);
+    setScanError('');
+    try {
+      await api('/discovery/local/schedules/pause?key=' + encodeURIComponent(key), { method: 'POST' });
+      schedules.reload();
+    } catch (error) {
+      setScanError(error.message);
+    } finally {
+      setUpdatingSchedule(false);
+    }
+  }
 
   async function recognize(device) {
     setRecognizing(device.id);
@@ -441,12 +475,35 @@ function Devices({ onMonitor, onRename }) {
         {!networks.data?.length && <option value="">{networks.data ? 'Nenhuma interface disponível' : 'Carregando interfaces…'}</option>}
         {networks.data?.map((item) => <option key={item.id} value={item.id}>{item.interface} · {item.subnet}</option>)}
       </select>
-      <button className="button primary" onClick={discoverLocal} disabled={!link || scanning}>
-        <MagnifyingGlassIcon size={17} /> {scanning ? 'Descobrindo…' : 'Descobrir dispositivos'}
+      <button className="button primary" onClick={discoverLocal} disabled={!link || scanRunning || schedule?.busy}>
+        <MagnifyingGlassIcon size={17} /> {scanRunning ? 'Descobrindo…' : 'Descobrir dispositivos'}
       </button>
       <button className="button subtle" onClick={networks.reload} disabled={scanning}>Atualizar interfaces</button>
-      <span className="result-count" role="status">{scanning ? 'Consultando endereços na rede local.' :
+      <span className="result-count" role="status">{scanRunning ? 'Consultando endereços na rede local.' :
         inventory.data?.identity_pending ? 'Buscando nomes dos aparelhos…' : ''}</span>
+    </div>}
+    {local && schedule && <div className="settings-row schedule-row">
+      <span className="host-icon"><ClockIcon size={19} /></span>
+      <div className="settings-copy"><h3>Descoberta automática</h3><p>
+        {schedule.enabled ? scanRunning ? 'Busca em andamento' :
+          'Próxima busca · ' + dateTimeFormat.format(new Date(schedule.next_run)) : 'Pausada nesta rede'}
+      </p>{schedule.last_error && <p role="status">{schedule.last_error}</p>}</div>
+      <div className="settings-actions">
+        <select aria-label="Intervalo da descoberta automática" value={schedule.minutes} disabled={updatingSchedule}
+          onChange={(event) => configure(schedule.enabled, Number(event.target.value))}>
+          {[...new Set([1, 5, 10, 15, 30, 60, schedule.minutes])].sort((a, b) => a - b).map((minutes) =>
+            <option key={minutes} value={minutes}>A cada {minutes} min</option>)}
+        </select>
+        <button className={'button ' + (schedule.enabled ? 'subtle' : '')} disabled={updatingSchedule}
+          aria-pressed={schedule.enabled} onClick={() => configure(!schedule.enabled, schedule.minutes)}>
+          {schedule.enabled ? 'Pausar' : 'Ativar'}
+        </button>
+      </div>
+    </div>}
+    {local && otherSchedules.length > 0 && <div className="table-tools">
+      <span className="settings-note">Outras redes agendadas</span>
+      {otherSchedules.map((item) => <button className="button subtle" key={item.network} disabled={updatingSchedule}
+        onClick={() => pauseOther(item.network)}>Pausar {item.network}</button>)}
     </div>}
     {local && link?.partial && <p className="source-note">Rede {link.local_subnet}. Esta busca cobre somente o bloco {link.subnet} que contém o IP deste computador.</p>}
     {local && inventory.data?.vendor_registry_available === false &&
@@ -459,14 +516,14 @@ function Devices({ onMonitor, onRename }) {
     {!sources.data && !sources.error ? <Empty Icon={CircleDashedIcon} title="Carregando fontes" /> :
       !selected ? <Empty Icon={WifiHighIcon} title="Nenhuma fonte disponível" detail="Configure a integração OpenWrt ou execute o NetPulse no Windows." /> :
       local ? result.data?.last_scan ?
-        <InventoryReport key={link.id} data={result.data} onMonitor={onMonitor} scanning={scanning} onRecognize={recognize}
+        <InventoryReport key={link.id} data={result.data} onMonitor={onMonitor} scanning={scanRunning} onRecognize={recognize}
           recognizing={recognizing} onRename={(device) => onRename(device, (alias) => {
           inventory.replace((previous) => ({ ...previous, devices: previous.devices.map((item) => item.id === device.id ? { ...item, alias } : item),
             events: previous.events.map((event) => event.mac === device.mac ? { ...event, alias } : event) }));
         })} /> :
         <Empty Icon={scanning ? CircleDashedIcon : WifiHighIcon}
-          title={scanning ? 'Descobrindo dispositivos' : link ? 'Pronto para descobrir' : 'Nenhuma interface selecionável'}
-          detail={scanning ? 'A busca pode levar alguns segundos.' : link ? 'Selecione uma interface e inicie a busca.' : 'Conecte o computador a uma rede IPv4 privada para usar esta fonte.'} /> :
+          title={scanRunning ? 'Descobrindo dispositivos' : link ? 'Pronto para descobrir' : 'Nenhuma interface selecionável'}
+          detail={scanRunning ? 'A busca pode levar alguns segundos.' : link ? 'Selecione uma interface e inicie a busca.' : 'Conecte o computador a uma rede IPv4 privada para usar esta fonte.'} /> :
       !result.data && !result.error ? <Empty Icon={CircleDashedIcon} title="Consultando dispositivos" /> :
       !devices.length ? <Empty Icon={WifiHighIcon} title={result.error ? 'Lista indisponível' : 'Nenhum dispositivo na fonte'} /> :
       !filtered.length ? <Empty Icon={MagnifyingGlassIcon} title="Nenhum dispositivo encontrado" detail="Tente buscar por outro termo." /> :
