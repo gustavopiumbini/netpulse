@@ -39,11 +39,12 @@ No inventário, o apelido manual tem prioridade. O NetPulse tenta identificar o 
 
 Para preparar ou atualizar a base local de organizações, execute `python -m device_identity --update-vendors` no diretório `netpulse` com o `curl` disponível e reinicie o servidor. O download é do registro público completo. A consulta por MAC é feita no próprio computador.
 
-### Descoberta automática e reconhecimento
+### Descoberta automática e notificações
 
 - Em **Dispositivos**, selecione a rede local por ARP, escolha um intervalo de 1 a 60 minutos e ative a descoberta automática. A configuração fica salva para a interface e o bloco pesquisado. A primeira busca começa logo após ativar. As buscas manuais e automáticas usam a mesma fila e não se sobrepõem.
 - Use a coluna **Reconhecimento** para marcar um MAC como conhecido ou desconhecido. A classificação continua salva quando o IP muda e o filtro permite localizar apenas os aparelhos desconhecidos.
-- Mantenha o processo do servidor em execução para continuar fazendo buscas; a aba do navegador pode ser fechada. Os agendamentos e o reconhecimento persistem no SQLite. Os controles começam desativados.
+- Ative **Notificações do Windows** em Dispositivos ou Alertas. Use **Enviar teste** para conferir o recebimento. O NetPulse envia uma notificação por busca que encontra MACs inéditos no inventário e outra quando abre ou recupera uma ocorrência TCP. A entrega depende das configurações de notificação do Windows.
+- Mantenha o processo do servidor em execução para continuar recebendo notificações e fazendo buscas; a aba do navegador pode ser fechada. Os agendamentos e o reconhecimento persistem no SQLite. Os controles começam desativados.
 
 ## Integração opcional com OpenWrt
 

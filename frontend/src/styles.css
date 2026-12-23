@@ -136,11 +136,13 @@ select { appearance: none; padding: 0 29px 0 10px; min-height: 37px; min-width: 
 
 .table-panel > .section-head { padding: 17px 19px; border-bottom: 1px solid var(--border); }
 .table-tools { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; padding: 11px 19px; border-bottom: 1px solid var(--border); }
+.settings-panel { margin-bottom: 16px; overflow: hidden; }
 .settings-row { display: flex; align-items: center; gap: 12px; padding: 15px 19px; flex-wrap: wrap; }
 .schedule-row { border-bottom: 1px solid var(--border); background: var(--bg); }
 .settings-copy { flex: 1; min-width: 160px; }
 .settings-copy h2, .settings-copy h3 { font-size: .92rem; font-weight: 650; }
 .settings-copy p, .settings-note { color: var(--secondary); font-size: .8rem; margin: 3px 0 0; }
+.settings-panel > .settings-note { padding: 0 19px 13px; }
 .settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .settings-actions button[aria-pressed=true] { font-weight: 650; }
 .recognition-button { cursor: pointer; border: 1px solid var(--border); white-space: nowrap; }

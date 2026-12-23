@@ -84,7 +84,7 @@ def save_check(host_id, result):
             result["loss_pct"], result["detail"], host_id,
         ))
         if inserted.rowcount and result["tcp"] in ("online", "offline"):
-            update_tcp_alert(db, host_id, result["tcp"], checked_at)
+            return update_tcp_alert(db, host_id, result["tcp"], checked_at)
 
 
 def update_tcp_alert(db, host_id, tcp, checked_at):
@@ -94,6 +94,7 @@ def update_tcp_alert(db, host_id, tcp, checked_at):
     if tcp == "online":
         if active:
             db.execute("UPDATE tcp_alerts SET recovered_at = ? WHERE id = ?", (checked_at, active["id"]))
+            return "recovered"
         return
     if active:
         return
@@ -104,6 +105,7 @@ def update_tcp_alert(db, host_id, tcp, checked_at):
     """, (host_id, TCP_ALERT_FAILURES))]
     if recent == ["offline"] * TCP_ALERT_FAILURES:
         db.execute("INSERT INTO tcp_alerts(host_id, opened_at) VALUES (?, ?)", (host_id, checked_at))
+        return "opened"
 
 
 def tcp_alerts():

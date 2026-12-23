@@ -1,5 +1,7 @@
 import asyncio
+import importlib.util
 import logging
+import sys
 from datetime import datetime, timedelta, timezone
 
 import inventory
@@ -17,6 +19,11 @@ CREATE TABLE IF NOT EXISTS network_scan_schedules (
     last_attempt TEXT,
     last_error TEXT
 );
+CREATE TABLE IF NOT EXISTS notification_preferences (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    enabled INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO notification_preferences(id, enabled) VALUES (1, 0);
 """
 
 
@@ -69,6 +76,69 @@ def record_attempt(key, error=None):
             db.execute("UPDATE network_scan_schedules SET last_error = ? WHERE network = ?", (error, key))
 
 
+def notifications_enabled():
+    with connect() as db:
+        return bool(db.execute("SELECT enabled FROM notification_preferences WHERE id = 1").fetchone()[0])
+
+
+def set_notifications(enabled):
+    with connect() as db:
+        db.execute("UPDATE notification_preferences SET enabled = ? WHERE id = 1", (enabled,))
+
+
+def notification_supported():
+    return sys.platform == "win32" and importlib.util.find_spec("windows_toasts") is not None
+
+
+def show_windows_toast(title, message):
+    from windows_toasts import Toast, WindowsToaster
+
+    toaster = WindowsToaster("NetPulse")
+    toast = Toast()
+    toast.text_fields = [title, message]
+    toaster.show_toast(toast)
+    setting = getattr(toaster, "notification_setting", None)
+    if setting is not None and setting.name.casefold() != "enabled":
+        raise RuntimeError("As notificações estão desativadas nas configurações do Windows.")
+
+
+class Notifications:
+    def __init__(self):
+        self.queue = asyncio.Queue()
+        self.send_lock = asyncio.Lock()
+        self.last_error = None
+
+    def state(self):
+        return {
+            "enabled": notifications_enabled(), "supported": notification_supported(),
+            "last_error": self.last_error,
+        }
+
+    def publish(self, title, message):
+        if notifications_enabled() and notification_supported():
+            self.queue.put_nowait((title, message))
+
+    async def send(self, title, message):
+        async with self.send_lock:
+            try:
+                await asyncio.to_thread(show_windows_toast, title, message)
+                self.last_error = None
+                return True
+            except Exception as exc:
+                LOG.warning("Falha na notificação nativa: %s", exc)
+                self.last_error = "O Windows não confirmou a notificação. Verifique as permissões de notificações do sistema."
+                return False
+
+    async def worker(self):
+        while True:
+            title, message = await self.queue.get()
+            try:
+                if notifications_enabled():
+                    await self.send(title, message)
+            finally:
+                self.queue.task_done()
+
+
 class ScanBusy(Exception):
     pass
 
@@ -78,8 +148,9 @@ class NetworkUnavailable(Exception):
 
 
 class ScanCoordinator:
-    def __init__(self, identity):
+    def __init__(self, identity, notifications):
         self.identity = identity
+        self.notifications = notifications
         self.lock = asyncio.Lock()
         self.active_key = None
 
@@ -112,8 +183,17 @@ class ScanCoordinator:
                     record_attempt(key)
                 result = await local_discovery.scan(selected, networks)
                 # Refresh only after a complete, successful scan.
-                inventory.record_scan(key, result["devices"], result["updated_at"])
+                new_devices = inventory.record_scan(key, result["devices"], result["updated_at"])
                 self.identity.queue(key, selected["address"], replace=True)
+                if new_devices:
+                    first = new_devices[0]
+                    message = " / ".join(first["addresses"]) + " · " + first["mac"]
+                    if len(new_devices) > 1:
+                        message += " e mais " + str(len(new_devices) - 1) + ". Consulte o inventário."
+                    self.notifications.publish(
+                        "Novo aparelho na rede" if len(new_devices) == 1 else f"{len(new_devices)} aparelhos novos na rede",
+                        message,
+                    )
                 return {**result, "network_key": key}
             except NetworkUnavailable as exc:
                 if key:

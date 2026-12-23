@@ -42,9 +42,10 @@ class AutomationTests(unittest.IsolatedAsyncioTestCase):
         automation.set_scan_preferences(KEY, True, 10)
         self.assertEqual(automation.due_networks(), [KEY])
 
-    async def test_manual_and_scheduled_scan_share_lock_and_preserve_recognition(self):
+    async def test_manual_and_scheduled_scan_share_lock_and_new_device_notice(self):
         identity = Mock()
-        scans = automation.ScanCoordinator(identity)
+        notifications = Mock()
+        scans = automation.ScanCoordinator(identity, notifications)
         automation.set_scan_preferences(KEY, True, 5)
         release = asyncio.Event()
 
@@ -60,11 +61,13 @@ class AutomationTests(unittest.IsolatedAsyncioTestCase):
                 await scans.scan(network_id=LINK["id"])
             release.set()
             await worker
+            self.assertEqual(notifications.publish.call_count, 1)
 
             device = inventory.snapshot(KEY)["devices"][0]
             self.assertFalse(device["recognized"])
             self.assertTrue(inventory.set_recognized(device["id"], True))
             await scans.scan(network_id=LINK["id"])
+            self.assertEqual(notifications.publish.call_count, 1)
             self.assertTrue(inventory.snapshot(KEY)["devices"][0]["recognized"])
 
             moved = {"mac": DEVICE["mac"], "address": "192.168.50.21"}
@@ -76,3 +79,18 @@ class AutomationTests(unittest.IsolatedAsyncioTestCase):
                 await scans.scan(key=KEY)
         self.assertTrue(inventory.snapshot(KEY)["devices"][0]["present"])
         self.assertTrue(scans.state(KEY)["last_error"])
+
+    async def test_notification_preferences_and_dispatch(self):
+        notifications = automation.Notifications()
+        with patch.object(automation, "notification_supported", return_value=True), patch.object(automation, "show_windows_toast") as toast:
+            notifications.publish("Disabled", "No toast")
+            self.assertEqual(notifications.queue.qsize(), 0)
+            automation.set_notifications(True)
+            notifications.publish("NetPulse", "Novo aparelho")
+            worker = asyncio.create_task(notifications.worker())
+            await asyncio.wait_for(notifications.queue.join(), 2)
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            toast.assert_called_once_with("NetPulse", "Novo aparelho")
+            automation.initialize()
+            self.assertTrue(automation.notifications_enabled())

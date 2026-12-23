@@ -62,6 +62,7 @@ def record_scan(key, devices, scanned_at):
             for row in db.execute("SELECT * FROM network_inventory WHERE network = ?", (key,))
         }
         events = []
+        new_devices = []
         for mac, addresses in sorted(found.items()):
             current = json.dumps(sorted(addresses))
             previous = known.pop(mac, None)
@@ -71,6 +72,7 @@ def record_scan(key, devices, scanned_at):
                     VALUES (?, ?, ?, ?, ?, 1)
                 """, (key, mac, current, scanned_at, scanned_at))
                 events.append((cursor.lastrowid, scanned_at, "new", None, current))
+                new_devices.append({"mac": mac, "addresses": sorted(addresses)})
                 continue
             device_id = previous["id"]
             db.execute(
@@ -95,6 +97,7 @@ def record_scan(key, devices, scanned_at):
             INSERT INTO network_observations(network, last_scan) VALUES (?, ?)
             ON CONFLICT(network) DO UPDATE SET last_scan = excluded.last_scan
         """, (key, scanned_at))
+        return new_devices
 
 
 def snapshot(key):

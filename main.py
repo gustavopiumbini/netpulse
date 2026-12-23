@@ -74,8 +74,13 @@ class ScanPreferences(BaseModel):
     minutes: int = Field(ge=1, le=60)
 
 
+class NotificationPreferences(BaseModel):
+    enabled: bool
+
+
 class Monitor:
-    def __init__(self):
+    def __init__(self, notifications):
+        self.notifications = notifications
         self.semaphore = asyncio.Semaphore(8)
         self.active = set()
         self.tasks = set()
@@ -93,7 +98,12 @@ class Monitor:
         try:
             async with self.semaphore:
                 result = await check_host(host)
-                storage.save_check(host["id"], result)
+                change = storage.save_check(host["id"], result)
+                if change:
+                    self.notifications.publish(
+                        "Serviço TCP indisponível" if change == "opened" else "Serviço TCP recuperado",
+                        f'{host["name"]} · {host["address"]}:{host["port"]}',
+                    )
         finally:
             self.active.discard(host["id"])
 
@@ -109,16 +119,19 @@ async def lifespan(app):
     storage.initialize()
     inventory.initialize()
     automation.initialize()
-    app.state.monitor = Monitor()
+    app.state.notifications = automation.Notifications()
+    app.state.monitor = Monitor(app.state.notifications)
     app.state.device_identity = IdentityLookup()
-    app.state.scans = automation.ScanCoordinator(app.state.device_identity)
+    app.state.scans = automation.ScanCoordinator(app.state.device_identity, app.state.notifications)
     scheduler = asyncio.create_task(app.state.monitor.periodic())
     discovery_scheduler = asyncio.create_task(app.state.scans.periodic())
+    notification_worker = asyncio.create_task(app.state.notifications.worker())
     try:
         yield
     finally:
         discovery_scheduler.cancel()
-        await asyncio.gather(discovery_scheduler, return_exceptions=True)
+        notification_worker.cancel()
+        await asyncio.gather(discovery_scheduler, notification_worker, return_exceptions=True)
         await app.state.device_identity.close()
         scheduler.cancel()
         with suppress(asyncio.CancelledError):
@@ -154,6 +167,29 @@ async def list_hosts(request: Request):
 @app.get("/api/alerts")
 async def list_alerts():
     return {"alerts": storage.tcp_alerts(), "threshold": storage.TCP_ALERT_FAILURES}
+
+
+@app.get("/api/settings/notifications")
+async def notification_settings(request: Request):
+    return request.app.state.notifications.state()
+
+
+@app.patch("/api/settings/notifications")
+async def change_notification_settings(payload: NotificationPreferences, request: Request):
+    if payload.enabled and not automation.notification_supported():
+        raise HTTPException(409, "As notificações nativas não estão disponíveis neste computador.")
+    automation.set_notifications(payload.enabled)
+    return request.app.state.notifications.state()
+
+
+@app.post("/api/settings/notifications/test")
+async def test_notification(request: Request):
+    if not automation.notification_supported():
+        raise HTTPException(409, "As notificações nativas não estão disponíveis neste computador.")
+    service = request.app.state.notifications
+    if not await service.send("NetPulse · Notificação de teste", "As notificações do monitor estão funcionando."):
+        raise HTTPException(503, service.last_error)
+    return {"sent": True}
 
 
 @app.post("/api/hosts", status_code=201)

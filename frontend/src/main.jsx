@@ -348,6 +348,48 @@ function InventoryReport({ data, onMonitor, onRename, onRecognize, recognizing, 
   </>;
 }
 
+function NotificationSettings() {
+  const state = useApi('/settings/notifications', 5000);
+  const [working, setWorking] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  async function change(test = false) {
+    setWorking(true);
+    setFeedback('');
+    try {
+      if (test) {
+        await api('/settings/notifications/test', { method: 'POST' });
+        setFeedback('Notificação de teste enviada ao Windows.');
+        state.reload();
+      } else {
+        const updated = await api('/settings/notifications', {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: !state.data.enabled }),
+        });
+        state.replace(updated);
+      }
+    } catch (error) {
+      setFeedback(error.message);
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return <section className="panel settings-panel">
+    <div className="settings-row">
+      <span className="host-icon"><BellIcon size={19} /></span>
+      <div className="settings-copy"><h2>Notificações do Windows</h2><p>Novos aparelhos e ocorrências TCP enquanto o servidor do NetPulse estiver ativo.</p></div>
+      <div className="settings-actions">
+        <button className="button subtle" disabled={!state.data?.supported || working} onClick={() => change(true)}>Enviar teste</button>
+        <button className={'button ' + (state.data?.enabled ? 'primary' : '')}
+          aria-pressed={state.data?.enabled || false} disabled={!state.data?.supported || working} onClick={() => change()}>
+          {state.data?.enabled ? 'Ativadas' : 'Ativar'}
+        </button>
+      </div>
+    </div>
+    {state.data?.supported === false && <p className="settings-note">Recurso disponível no Windows com a biblioteca Windows-Toasts instalada.</p>}
+    {(feedback || state.error || state.data?.last_error) && <p className="settings-note" role="status">{feedback || state.error || state.data.last_error}</p>}
+  </section>;
+}
+
 function Devices({ onMonitor, onRename }) {
   const sources = useApi('/discovery/sources');
   const [source, setSource] = useState('');
@@ -723,6 +765,7 @@ function App() {
           <div className="performance"><History hosts={hosts} selected={selectedHost?.id} setSelected={selectHost} history={history} hours={hours} setHours={setHours} />
             <Availability activeHost={selectedHost} history={history} /></div>
         </>}
+        {(page === 'alerts' || page === 'devices') && <NotificationSettings />}
         {page === 'alerts' ? <Alerts state={alerts} onSelect={viewHost} /> :
           page === 'devices' ? <Devices onMonitor={openDevice} onRename={(device, callback) => setModal({ kind: 'alias', device, callback })} /> :
           <HostTable key={page} hosts={hosts} active={active} showActions={page === 'hosts'} onSelect={viewHost}
